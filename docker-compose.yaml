@@ -1,0 +1,114 @@
+networks:
+  kestra_net:
+    driver: bridge
+
+volumes:
+  kestra_db_data:
+  kestra_storage_data:
+  redpanda_data:
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: postgres
+    environment:
+      POSTGRES_USER: kestra
+      POSTGRES_PASSWORD: kestra_pass
+      POSTGRES_DB: kestra
+    volumes:
+      - kestra_db_data:/var/lib/postgresql/data
+    networks:
+      - kestra_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kestra"]
+      interval: 5s
+      retries: 5
+
+  kestra:
+    image: kestra/kestra:latest-full
+    container_name: kestra
+    user: "root"
+    command: server standalone
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - kestra_net
+    ports:
+      - "8086:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - kestra_storage_data:/app/storage
+      - D:/DE/Projects/github-star-pipeline/ingestion:/app/scripts
+    environment:
+      GITHUB_TOKEN: ${GITHUB_TOKEN}
+      GCP_CREDS_BASE64: ${GCP_CREDS_BASE64}
+      KESTRA_CONFIGURATION: |
+        datasources:
+          postgres:
+            url: jdbc:postgresql://postgres:5432/kestra
+            driverClassName: org.postgresql.Driver
+            username: kestra
+            password: kestra_pass
+
+        kestra:
+          repository:
+            type: postgres
+          queue:
+            type: postgres
+          storage:
+            type: local
+            local:
+              basePath: "/app/storage"
+          server:
+            basicAuth:
+              enabled: false
+          plugins:
+            configurations:
+              - type: io.kestra.plugin.scripts.runner.docker.Docker
+                values:
+                  volume-enabled: true
+
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:latest
+    container_name: redpanda
+    command:
+      - redpanda start
+      - --smp 1
+      - --overprovisioned
+      - --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr internal://redpanda:9092,external://host.docker.internal:19092
+    ports:
+      - "19092:19092"
+      - "9092:9092"
+    networks:
+      - kestra_net
+    volumes:
+      - redpanda_data:/var/lib/redpanda/data
+
+  console:
+    image: docker.redpanda.com/redpandadata/console:latest
+    container_name: redpanda-console
+    environment:
+      KAFKA_BROKERS: "redpanda:9092"
+    ports:
+      - "8080:8080"
+    networks:
+      - kestra_net
+    depends_on:
+      - redpanda
+
+  streamlit:
+    image: python:3.10-slim
+    container_name: github-dashboard
+    volumes:
+      - D:/DE/Projects/github-star-pipeline/ingestion:/app/scripts
+    working_dir: /app/scripts
+    ports:
+      - "8501:8501"
+    environment:
+      - STREAMLIT_SERVER_ENABLE_CORS=false
+    command: >
+      sh -c "pip install streamlit pandas plotly && streamlit run app.py"
+    networks:
+      - kestra_net

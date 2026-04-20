@@ -1,0 +1,10 @@
+.env
+credentials/
+
+*.csv
+metabase-data/
+postgres-data/
+
+__pycache__/
+venv/
+.DS_Store
